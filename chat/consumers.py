@@ -3,10 +3,9 @@ import json
 
 from channels.generic.websocket import AsyncWebsocketConsumer
 
-from .services import message_data, recent_messages, recent_messages_all_rooms, save_message
+from .services import recent_messages, recent_messages_all_rooms, save_message
 
 MAX_MESSAGE_LENGTH = 2000
-TEACHERS_GROUP = "teachers"
 
 class EchoConsumer(AsyncWebsocketConsumer):
     async def connect(self):
@@ -19,14 +18,42 @@ class EchoConsumer(AsyncWebsocketConsumer):
 class ChatConsumer(AsyncWebsocketConsumer):
     async def connect(self):
         self.room = self.scope["url_route"]["kwargs"]["room"]
-        self.group = "room_" + hashlib.sha256(self.room.encode()).hexdigest()
-        await self.channel_layer.group_add(self.group, self.channel_name)
+        self.chat_user = self.scope.get("chat_user")
+
+        if not self.chat_user:
+            await self.close(code=4401)
+            return
+        if self.chat_user.get("purpose") != "chat":
+            await self.close(code=4403)
+            return
+
+        if self.chat_user.get("room") != self.room:
+            await self.close(code=4403)
+            return
+
+        self.course_instance_id = self.chat_user.get("course_instance_id")
+
+        if not self.course_instance_id:
+            await self.close(code=4403)
+            return
+
+        self.group = "room_" + hashlib.sha256(
+            f"{self.course_instance_id}:{self.room}".encode()
+        ).hexdigest()
+
+        await self.channel_layer.group_add(
+            self.group, self.channel_name
+        )
         await self.accept()
-        for message in await recent_messages(self.room):
+
+        for message in await recent_messages(self.room, self.course_instance_id):
             await self.send(text_data=json.dumps(message))
 
     async def disconnect(self, code):
-        await self.channel_layer.group_discard(self.group, self.channel_name)
+        if hasattr(self, "group"):
+            await self.channel_layer.group_discard(
+                self.group, self.channel_name
+            )
 
     async def receive(self, text_data):
         try:
@@ -43,37 +70,79 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if not text or len(text) > MAX_MESSAGE_LENGTH:
             return
 
-        parent = data.get("parent")
-        if parent is not None and (not isinstance(parent, int) or isinstance(parent, bool)):
-            return
+        sender = self.chat_user["student_id"]
 
-        sender = data.get("sender", "anon")
-        message = await save_message(self.room, sender, text, parent)
-        if message is None:
-            return
-        payload = message_data(message)
+        message = await save_message(
+            room=self.room,
+            sender=sender,
+            text=text,
+            course_instance_id=self.chat_user["course_instance_id"],
+        )
+
+        time = message.created_at.isoformat()
+
         await self.channel_layer.group_send(
             self.group,
-            {"type": "chat.message", "message": payload},
+            {"type": "chat.message", "sender": sender, "text": text, "time": time},
         )
         await self.channel_layer.group_send(
-            TEACHERS_GROUP,
-            {"type": "chat.message", "message": {"room": self.room, **payload}},
+            f"teachers_{self.course_instance_id}",
+            {
+                "type": "chat.message",
+                "room": self.room,
+                "sender": sender,
+                "text": text,
+                "time": time
+            },
         )
 
     async def chat_message(self, event):
-        await self.send(text_data=json.dumps(event["message"]))
+        await self.send(text_data=json.dumps({"sender": event["sender"], "text": event["text"], "time": event["time"]}))
 
 
 class TeacherConsumer(AsyncWebsocketConsumer):
     async def connect(self):
-        await self.channel_layer.group_add(TEACHERS_GROUP, self.channel_name)
+        self.chat_user = self.scope.get("chat_user")
+
+        if not self.chat_user:
+            await self.close(code=4401)
+            return
+
+        if (
+            self.chat_user.get("purpose") != "teacher_chat"
+            or self.chat_user.get("is_staff") is not True
+        ):
+            await self.close(code=4403)
+            return
+
+        self.course_instance_id = self.chat_user.get("course_instance_id")
+
+        if not self.course_instance_id:
+            await self.close(code=4403)
+            return
+
+        self.group = f"teachers_{self.course_instance_id}"
+
+        await self.channel_layer.group_add(
+            self.group, self.channel_name
+        )
         await self.accept()
-        for message in await recent_messages_all_rooms():
+
+        for message in await recent_messages_all_rooms(
+            self.course_instance_id
+        ):
             await self.send(text_data=json.dumps(message))
 
     async def disconnect(self, code):
-        await self.channel_layer.group_discard(TEACHERS_GROUP, self.channel_name)
+        if hasattr(self, "group"):
+            await self.channel_layer.group_discard(
+                self.group, self.channel_name
+            )
 
     async def chat_message(self, event):
-        await self.send(text_data=json.dumps(event["message"]))
+        await self.send(text_data=json.dumps({
+            "room": event["room"],
+            "sender": event["sender"],
+            "text": event["text"],
+            "time": event["time"]
+        }))

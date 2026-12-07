@@ -75,6 +75,9 @@ ASGI_APPLICATION = 'config.asgi.application'
 
 REDIS_URL = os.environ.get('REDIS_URL')
 
+# Redis connection for Lovelace WebSocket authentication tickets
+LOVELACE_WS_CACHE = os.environ.get("LOVELACE_WS_CACHE")
+
 if REDIS_URL:
     CHANNEL_LAYERS = {
         'default': {
