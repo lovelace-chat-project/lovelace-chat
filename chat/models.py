@@ -7,6 +7,7 @@ class Message(models.Model):
     course_instance_id = models.PositiveBigIntegerField(null=True, db_index=True)
     text = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="replies")
 
     class Meta:
         indexes = [

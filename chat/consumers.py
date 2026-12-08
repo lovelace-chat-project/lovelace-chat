@@ -3,7 +3,7 @@ import json
 
 from channels.generic.websocket import AsyncWebsocketConsumer
 
-from .services import recent_messages, recent_messages_all_rooms, save_message
+from .services import message_data, recent_messages, recent_messages_all_rooms, save_message
 
 MAX_MESSAGE_LENGTH = 2000
 
@@ -70,6 +70,10 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if not text or len(text) > MAX_MESSAGE_LENGTH:
             return
 
+        parent = data.get("parent")
+        if parent is not None and (not isinstance(parent, int) or isinstance(parent, bool)):
+            return
+
         sender = self.chat_user["student_id"]
 
         message = await save_message(
@@ -77,27 +81,24 @@ class ChatConsumer(AsyncWebsocketConsumer):
             sender=sender,
             text=text,
             course_instance_id=self.chat_user["course_instance_id"],
+            parent_id=parent,
         )
+        if message is None:
+            return
 
-        time = message.created_at.isoformat()
+        payload = message_data(message)
 
         await self.channel_layer.group_send(
             self.group,
-            {"type": "chat.message", "sender": sender, "text": text, "time": time},
+            {"type": "chat.message", "message": payload},
         )
         await self.channel_layer.group_send(
             f"teachers_{self.course_instance_id}",
-            {
-                "type": "chat.message",
-                "room": self.room,
-                "sender": sender,
-                "text": text,
-                "time": time
-            },
+            {"type": "chat.message", "message": {"room": self.room, **payload}},
         )
 
     async def chat_message(self, event):
-        await self.send(text_data=json.dumps({"sender": event["sender"], "text": event["text"], "time": event["time"]}))
+        await self.send(text_data=json.dumps(event["message"]))
 
 
 class TeacherConsumer(AsyncWebsocketConsumer):
@@ -140,9 +141,4 @@ class TeacherConsumer(AsyncWebsocketConsumer):
             )
 
     async def chat_message(self, event):
-        await self.send(text_data=json.dumps({
-            "room": event["room"],
-            "sender": event["sender"],
-            "text": event["text"],
-            "time": event["time"]
-        }))
+        await self.send(text_data=json.dumps(event["message"]))
