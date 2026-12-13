@@ -3,7 +3,13 @@ import json
 
 from channels.generic.websocket import AsyncWebsocketConsumer
 
-from .services import message_data, recent_messages, recent_messages_all_rooms, save_message
+from .services import (
+    message_data,
+    recent_messages,
+    recent_messages_all_rooms,
+    save_message,
+    room_exists,
+)
 
 MAX_MESSAGE_LENGTH = 2000
 
@@ -139,6 +145,71 @@ class TeacherConsumer(AsyncWebsocketConsumer):
             await self.channel_layer.group_discard(
                 self.group, self.channel_name
             )
+
+
+
+    async def receive(self, text_data=None, bytes_data=None):
+        if text_data is None:
+            return
+
+        try:
+            data = json.loads(text_data)
+        except json.JSONDecodeError:
+            return
+
+        if not isinstance(data, dict):
+            return
+
+        room = data.get("room")
+        text = data.get("text")
+        parent = data.get("parent")
+
+        if not isinstance(room, str) or not room or len(room) > 200:
+            return
+
+        if not isinstance(text, str):
+            return
+
+        text = text.strip()
+
+        if not text or len(text) > MAX_MESSAGE_LENGTH:
+            return
+
+        if parent is not None and (
+            not isinstance(parent, int) or isinstance(parent, bool)
+        ):
+            return
+
+        if not await room_exists(room, self.course_instance_id):
+            return
+
+        message = await save_message(
+            room=room,
+            sender="Teacher",
+            text=text,
+            course_instance_id=self.course_instance_id,
+            parent_id=parent,
+        )
+
+        if message is None:
+            return
+
+        payload = message_data(message)
+
+        room_group = "room_" + hashlib.sha256(
+            f"{self.course_instance_id}:{room}".encode()
+        ).hexdigest()
+
+        await self.channel_layer.group_send(
+            room_group,
+            {"type": "chat.message", "message": payload},
+        )
+
+        await self.channel_layer.group_send(
+            self.group,
+            {"type": "chat.message", "message": {"room": room, **payload}},
+        )
+
 
     async def chat_message(self, event):
         await self.send(text_data=json.dumps(event["message"]))
