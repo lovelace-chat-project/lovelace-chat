@@ -1,4 +1,5 @@
 from channels.db import database_sync_to_async
+from django.utils import timezone
 
 from .models import Message
 
@@ -8,8 +9,10 @@ def message_data(message):
         "id": message.id,
         "parent": message.parent_id,
         "sender": message.sender,
-        "text": message.text,
+        "text": "" if message.deleted else message.text,
         "time": message.created_at.isoformat(),
+        "edited": message.edited_at is not None,
+        "deleted": message.deleted,
     }
 
 
@@ -66,3 +69,27 @@ def room_exists(room, course_instance_id):
         room=room,
         course_instance_id=course_instance_id
     ).exists()
+
+
+@database_sync_to_async
+def change_message(message_id, course_instance_id, text=None, room=None, sender=None):
+    messages = Message.objects.filter(
+        id=message_id,
+        course_instance_id=course_instance_id,
+        deleted=False
+    )
+    if room is not None:
+        messages = messages.filter(room=room)
+    if sender is not None:
+        messages = messages.filter(sender=sender)
+    message = messages.first()
+    if message is None:
+        return None
+    if text is None:
+        message.deleted = True
+        message.text = ""
+    else:
+        message.text = text
+        message.edited_at = timezone.now()
+    message.save()
+    return message
