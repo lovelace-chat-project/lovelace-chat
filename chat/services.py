@@ -58,3 +58,11 @@ def recent_messages_all_rooms(course_instance_id, limit=100):
     )
 
     return [{"room": m.room, **message_data(m)} for m in reversed(messages)]
+
+
+@database_sync_to_async
+def room_exists(room, course_instance_id):
+    return Message.objects.filter(
+        room=room,
+        course_instance_id=course_instance_id
+    ).exists()
