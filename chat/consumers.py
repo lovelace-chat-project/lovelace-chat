@@ -4,6 +4,7 @@ import json
 from channels.generic.websocket import AsyncWebsocketConsumer
 
 from .services import (
+    change_message,
     message_data,
     recent_messages,
     recent_messages_all_rooms,
@@ -12,6 +13,37 @@ from .services import (
 )
 
 MAX_MESSAGE_LENGTH = 2000
+
+
+async def apply_change(data, course_instance_id, room=None, sender=None):
+    message_id = data.get("id")
+    if not isinstance(message_id, int) or isinstance(message_id, bool):
+        return None
+    text = None
+    if data["action"] == "edit":
+        text = data.get("text")
+        if not isinstance(text, str):
+            return None
+        text = text.strip()
+        if not text or len(text) > MAX_MESSAGE_LENGTH:
+            return None
+    return await change_message(message_id, course_instance_id, text=text, room=room, sender=sender)
+
+
+async def broadcast_change(channel_layer, course_instance_id, message):
+    payload = message_data(message)
+    room_group = "room_" + hashlib.sha256(
+        f"{course_instance_id}:{message.room}".encode()
+    ).hexdigest()
+    await channel_layer.group_send(
+        room_group,
+        {"type": "chat.message", "message": payload},
+    )
+    await channel_layer.group_send(
+        f"teachers_{course_instance_id}",
+        {"type": "chat.message", "message": {"room": message.room, **payload}},
+    )
+
 
 class EchoConsumer(AsyncWebsocketConsumer):
     async def connect(self):
@@ -67,6 +99,17 @@ class ChatConsumer(AsyncWebsocketConsumer):
         except json.JSONDecodeError:
             return
         if not isinstance(data, dict):
+            return
+
+        if data.get("action") in ("edit", "delete"):
+            message = await apply_change(
+                data,
+                self.course_instance_id,
+                room=self.room,
+                sender=self.chat_user["student_id"],
+            )
+            if message is not None:
+                await broadcast_change(self.channel_layer, self.course_instance_id, message)
             return
 
         text = data.get("text")
@@ -158,6 +201,16 @@ class TeacherConsumer(AsyncWebsocketConsumer):
             return
 
         if not isinstance(data, dict):
+            return
+
+        if data.get("action") in ("edit", "delete"):
+            message = await apply_change(
+                data,
+                self.course_instance_id,
+                sender="Teacher" if data["action"] == "edit" else None,
+            )
+            if message is not None:
+                await broadcast_change(self.channel_layer, self.course_instance_id, message)
             return
 
         room = data.get("room")
