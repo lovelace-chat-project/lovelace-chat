@@ -45,14 +45,6 @@ async def broadcast_change(channel_layer, course_instance_id, message):
     )
 
 
-class EchoConsumer(AsyncWebsocketConsumer):
-    async def connect(self):
-        await self.accept()
-
-    async def receive(self, text_data):
-        await self.send(text_data=text_data)
-
-
 class ChatConsumer(AsyncWebsocketConsumer):
     async def connect(self):
         self.room = self.scope["url_route"]["kwargs"]["room"]
@@ -74,6 +66,11 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if not self.course_instance_id:
             await self.close(code=4403)
             return
+
+        if self.chat_user.get("is_staff") is True:
+            self.sender = "Teacher"
+        else:
+            self.sender = self.chat_user["student_id"]
 
         self.group = "room_" + hashlib.sha256(
             f"{self.course_instance_id}:{self.room}".encode()
@@ -106,7 +103,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 data,
                 self.course_instance_id,
                 room=self.room,
-                sender=self.chat_user["student_id"],
+                sender=self.sender,
             )
             if message is not None:
                 await broadcast_change(self.channel_layer, self.course_instance_id, message)
@@ -123,11 +120,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if parent is not None and (not isinstance(parent, int) or isinstance(parent, bool)):
             return
 
-        sender = self.chat_user["student_id"]
-
         message = await save_message(
             room=self.room,
-            sender=sender,
+            sender=self.sender,
             text=text,
             course_instance_id=self.chat_user["course_instance_id"],
             parent_id=parent,
